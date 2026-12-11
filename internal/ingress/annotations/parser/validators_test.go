@@ -18,6 +18,7 @@ package parser
 
 import (
 	"fmt"
+	"regexp"
 	"testing"
 
 	networking "k8s.io/api/networking/v1"
@@ -63,6 +64,11 @@ func TestValidateArrayOfServerName(t *testing.T) {
 		{
 			name:    "should deny names with weird characters",
 			value:   "something.com,lolo;xpto.com,nothing.com",
+			wantErr: true,
+		},
+		{
+			name:    "should deny names with malicous chars",
+			value:   "http://something.com/#;\nournewinjection",
 			wantErr: true,
 		},
 	}
@@ -366,5 +372,19 @@ func TestCommonNameAnnotationValidator(t *testing.T) {
 				t.Errorf("CommonNameAnnotationValidator() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestValidateRegexRejectsNewlines(t *testing.T) {
+	permissive := regexp.MustCompile(`^[a-z;\s]*$`)
+	validator := ValidateRegex(permissive, false)
+
+	if err := validator("abc; def"); err != nil {
+		t.Fatalf("expected value without newline to be accepted, got %v", err)
+	}
+	for _, value := range []string{"abc;\ndef", "abc;\rdef"} {
+		if err := validator(value); err == nil {
+			t.Errorf("expected %q to be rejected", value)
+		}
 	}
 }

@@ -18,6 +18,7 @@ package controller
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/wait"
 	clientset "k8s.io/client-go/kubernetes"
 	"k8s.io/ingress-nginx/internal/ingress/annotations"
@@ -58,6 +60,10 @@ const (
 	orphanMetricLabelNoService  = "no-service"
 	orphanMetricLabelNoEndpoint = "no-endpoint"
 )
+
+// uidRegex matches the UUIDs the API server assigns to objects. Ingress UIDs end up in
+// generated NGINX identifiers (mirror locations, rate limit zones).
+var uidRegex = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // Configuration contains all the settings required by an Ingress controller
 type Configuration struct {
@@ -325,6 +331,18 @@ func (n *NGINXController) CheckIngress(ing *networking.Ingress) error {
 		return nil
 	}
 
+	// The admission webhook decodes the object from the request body, so its metadata
+	// must be validated before it is rendered into the NGINX configuration.
+	if errs := validation.IsDNS1123Subdomain(ing.Name); len(errs) > 0 {
+		return fmt.Errorf("invalid ingress name %q: %s", ing.Name, strings.Join(errs, ", "))
+	}
+	if errs := validation.IsDNS1123Label(ing.Namespace); len(errs) > 0 {
+		return fmt.Errorf("invalid ingress namespace %q: %s", ing.Namespace, strings.Join(errs, ", "))
+	}
+	if ing.UID != "" && !uidRegex.MatchString(string(ing.UID)) {
+		return fmt.Errorf("invalid ingress uid %q", ing.UID)
+	}
+
 	if n.cfg.DeepInspector {
 		if err := inspector.DeepInspect(ing); err != nil {
 			return fmt.Errorf("invalid object: %w", err)
@@ -420,11 +438,15 @@ func (n *NGINXController) CheckIngress(ing *networking.Ingress) error {
 		return err
 	}
 
+	/* Deactivated to mitigate CVE-2025-1974
+	// TODO: Implement sandboxing so this test can be done safely
 	err = n.testTemplate(content)
 	if err != nil {
 		n.metricCollector.IncCheckErrorCount(ing.ObjectMeta.Namespace, ing.Name)
 		return err
 	}
+	*/
+
 	n.metricCollector.IncCheckCount(ing.ObjectMeta.Namespace, ing.Name)
 	endCheck := time.Now().UnixNano() / 1000000
 	n.metricCollector.SetAdmissionMetrics(
